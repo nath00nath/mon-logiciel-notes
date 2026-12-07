@@ -2410,22 +2410,21 @@ const withPreservedScroll = (fn: () => void) => {
           const current = parseFloat(existingIndentSpan.style.paddingLeft || '0') || 0;
           const next = dir === 'in' ? current + STEP_PX : Math.max(0, current - STEP_PX);
 
-          const caretAfter = document.createRange();
-          caretAfter.setStart(range.startContainer, range.startOffset);
-          caretAfter.collapse(true);
-
           if (next === 0) {
             const parent = existingIndentSpan.parentNode;
+            const firstChild = existingIndentSpan.firstChild;
             while (existingIndentSpan.firstChild) {
               parent?.insertBefore(existingIndentSpan.firstChild, existingIndentSpan);
             }
             existingIndentSpan.remove();
+            if (firstChild) {
+              placeCaret(firstChild, false);
+            }
           } else {
             existingIndentSpan.style.paddingLeft = `${next}px`;
+            placeCaret(existingIndentSpan, false);
           }
 
-          sel.removeAllRanges();
-          sel.addRange(caretAfter);
           saveCurrentSelection();
           handleContentChange('command');
           return;
@@ -2433,38 +2432,36 @@ const withPreservedScroll = (fn: () => void) => {
 
         if (dir === 'out') return;
 
-        let startBoundContainer: Node = block;
-        let startBoundOffset = 0;
-        const allBrs = Array.from(block.querySelectorAll('br'));
+        const childNodes = Array.from(block.childNodes);
+        const caretIndexInBlock = (() => {
+          let n: Node | null = range.startContainer;
+          if (n === block) return range.startOffset;
+          while (n && n.parentNode !== block) n = n.parentNode;
+          return n ? childNodes.indexOf(n as ChildNode) : 0;
+        })();
 
-        for (let i = allBrs.length - 1; i >= 0; i--) {
-          const brRange = document.createRange();
-          brRange.selectNode(allBrs[i]);
-          if (brRange.compareBoundaryPoints(Range.END_TO_START, range) <= 0) {
-            startBoundContainer = allBrs[i].parentNode || block;
-            startBoundOffset = Array.from(startBoundContainer.childNodes).indexOf(allBrs[i]) + 1;
+        let startIdx = 0;
+        for (let i = caretIndexInBlock - 1; i >= 0; i--) {
+          const node = childNodes[i];
+          if (
+            (node instanceof HTMLElement && node.tagName === 'BR') ||
+            (node instanceof HTMLElement && node.dataset.lineIndent === '1')
+          ) {
+            startIdx = i + 1;
             break;
           }
         }
 
-        let endBoundContainer: Node = block;
-        let endBoundOffset = block.childNodes.length;
-        for (let i = 0; i < allBrs.length; i++) {
-          const brRange = document.createRange();
-          brRange.selectNode(allBrs[i]);
-          if (brRange.compareBoundaryPoints(Range.START_TO_END, range) >= 0) {
-            endBoundContainer = allBrs[i].parentNode || block;
-            endBoundOffset = Array.from(endBoundContainer.childNodes).indexOf(allBrs[i]);
+        let endIdx = childNodes.length;
+        for (let i = caretIndexInBlock; i < childNodes.length; i++) {
+          const node = childNodes[i];
+          if (
+            (node instanceof HTMLElement && node.tagName === 'BR') ||
+            (node instanceof HTMLElement && node.dataset.lineIndent === '1')
+          ) {
+            endIdx = i;
             break;
           }
-        }
-
-        const lineRange = document.createRange();
-        try {
-          lineRange.setStart(startBoundContainer, startBoundOffset);
-          lineRange.setEnd(endBoundContainer, endBoundOffset);
-        } catch {
-          return;
         }
 
         const span = document.createElement('span');
@@ -2472,15 +2469,18 @@ const withPreservedScroll = (fn: () => void) => {
         span.style.display = 'inline-block';
         span.style.paddingLeft = `${STEP_PX}px`;
 
-        const extracted = lineRange.extractContents();
-        span.appendChild(extracted);
-        lineRange.insertNode(span);
+        const targetNodes = childNodes.slice(startIdx, endIdx);
+        if (targetNodes.length === 0) {
+          span.innerHTML = '<br>';
+          block.insertBefore(span, childNodes[startIdx] || null);
+        } else {
+          block.insertBefore(span, targetNodes[0]);
+          targetNodes.forEach((n) => span.appendChild(n));
+        }
 
-        const endCaret = document.createRange();
-        endCaret.selectNodeContents(span);
-        endCaret.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(endCaret);
+        const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+        const firstText = walker.nextNode();
+        placeCaret(firstText || span, false);
 
         saveCurrentSelection();
         handleContentChange('command');
@@ -5064,23 +5064,85 @@ const withPreservedScroll = (fn: () => void) => {
               }}
               onClick={(e) => {
                 const sel = window.getSelection();
-                
-                // Protection absolue : si l'utilisateur a surligné une plage de texte (Range), on ne touche à rien
                 if (sel && sel.type === 'Range') return;
 
-                if (e.target === e.currentTarget && editorRef.current) {
-                  editorRef.current.focus();
-                  
-                  // Détection de la position de la souris
-                  const rect = editorRef.current.getBoundingClientRect();
-                  
-                  // Si on clique dans la marge du haut (près du titre), on place le curseur tout au début
-                  if (e.clientY < rect.top + 60) {
-                    placeCaret(editorRef.current, false);
-                  } else {
-                    // Si on clique ailleurs dans les grandes marges, on place le curseur à la fin
-                    placeCaret(editorRef.current, true);
+                const ed = editorRef.current;
+                const scroller = scrollContainerRef.current;
+                if (!ed || !scroller) return;
+
+                if (e.target === e.currentTarget || e.target === ed) {
+                  const savedScrollTop = scroller.scrollTop;
+                  ed.focus({ preventScroll: true });
+
+                  const edRect = ed.getBoundingClientRect();
+                  const probeX = Math.min(edRect.right - 2, Math.max(edRect.left + 8, edRect.left + 12));
+                  const probeY = Math.min(edRect.bottom - 2, Math.max(edRect.top + 2, e.clientY));
+
+                  let placed = false;
+                  const docWithPoint = document as Document & {
+                    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+                  };
+
+                  if (typeof docWithPoint.caretRangeFromPoint === 'function') {
+                    const hitRange = docWithPoint.caretRangeFromPoint(probeX, probeY);
+                    if (hitRange && ed.contains(hitRange.startContainer)) {
+                      const wrapper = (hitRange.startContainer instanceof Element
+                        ? hitRange.startContainer
+                        : hitRange.startContainer.parentElement
+                      )?.closest('.table-wrapper') as HTMLElement | null;
+
+                      if (wrapper) {
+                        placeCaretBesideTable(wrapper, false);
+                      } else {
+                        const lineCaret = document.createRange();
+                        lineCaret.setStart(hitRange.startContainer, hitRange.startOffset);
+                        lineCaret.collapse(true);
+                        sel?.removeAllRanges();
+                        sel?.addRange(lineCaret);
+                      }
+                      placed = true;
+                    }
                   }
+
+                  if (!placed) {
+                    const blocks = Array.from(
+                      ed.querySelectorAll<HTMLElement>('p, div, h1, h2, h3, blockquote, li, hr, .table-wrapper')
+                    );
+                    let targetEl: HTMLElement | null = null;
+                    let bestDist = Infinity;
+
+                    for (const el of blocks) {
+                      const r = el.getBoundingClientRect();
+                      if (e.clientY >= r.top - 4 && e.clientY <= r.bottom + 4) {
+                        targetEl = el;
+                        break;
+                      }
+                      const dist = Math.min(Math.abs(e.clientY - r.top), Math.abs(e.clientY - r.bottom));
+                      if (dist < bestDist) {
+                        bestDist = dist;
+                        targetEl = el;
+                      }
+                    }
+
+                    if (targetEl) {
+                      if (targetEl.classList.contains('table-wrapper')) {
+                        placeCaretBesideTable(targetEl, false);
+                      } else {
+                        const walker = document.createTreeWalker(targetEl, NodeFilter.SHOW_TEXT);
+                        const firstText = walker.nextNode();
+                        placeCaret(firstText || targetEl, false);
+                      }
+                    } else {
+                      placeCaret(ed, false);
+                    }
+                  }
+
+                  saveCurrentSelection();
+                  checkSelectionFormat();
+                  scroller.scrollTop = savedScrollTop;
+                  requestAnimationFrame(() => {
+                    scroller.scrollTop = savedScrollTop;
+                  });
                 }
               }}
             >
@@ -5096,6 +5158,39 @@ const withPreservedScroll = (fn: () => void) => {
                     e.preventDefault();
                     saveCurrentSelection();
                     applyIndent(e.shiftKey ? 'out' : 'in');
+                    return;
+                  }
+
+                  if (e.key === 'Backspace' || e.key === 'Delete') {
+                    const sel = window.getSelection();
+                    const ed = editorRef.current;
+                    if (sel && sel.rangeCount > 0 && ed) {
+                      const r = sel.getRangeAt(0);
+                      if (r.collapsed) {
+                        let cur: Node | null = r.startContainer;
+                        let indentSpan: HTMLElement | null = null;
+                        while (cur && cur !== ed) {
+                          if (cur instanceof HTMLElement && cur.dataset.lineIndent === '1') {
+                            indentSpan = cur;
+                            break;
+                          }
+                          cur = cur.parentNode;
+                        }
+
+                        if (indentSpan) {
+                          const prefixRange = document.createRange();
+                          prefixRange.selectNodeContents(indentSpan);
+                          prefixRange.setEnd(r.startContainer, r.startOffset);
+                          const beforeText = prefixRange.toString().replace(/\u200B/g, '');
+
+                          if (beforeText.length === 0) {
+                            e.preventDefault();
+                            saveCurrentSelection();
+                            applyIndent('out');
+                          }
+                        }
+                      }
+                    }
                   }
                 }}
                 onContextMenu={handleEditorContextMenu}
