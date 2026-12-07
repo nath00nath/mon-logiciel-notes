@@ -1591,6 +1591,18 @@ export default function App() {
   const savedRangeRef = useRef<Range | null>(null);
   const ignoreSelectionChangeRef = useRef<boolean>(false);
   const editorRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+const withPreservedScroll = (fn: () => void) => {
+  const scroller = scrollContainerRef.current;
+  const prevTop = scroller ? scroller.scrollTop : null;
+  fn();
+  if (scroller && prevTop !== null) {
+    requestAnimationFrame(() => {
+      scroller.scrollTop = prevTop;
+    });
+  }
+};
   const historyRef = useRef<Record<string, { stack: Snapshot[]; index: number }>>({});
   const lastPushRef = useRef(0);
   const stepRef = useRef<(dir: -1 | 1) => void>(() => {});
@@ -1814,7 +1826,11 @@ export default function App() {
   }, []);
 
   const restoreSelection = useCallback(() => {
-    editorRef.current?.focus();
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (document.activeElement !== editor) {
+      editor.focus({ preventScroll: true });
+    }
     const selection = window.getSelection();
     if (selection && savedRangeRef.current) {
       selection.removeAllRanges();
@@ -2023,6 +2039,7 @@ export default function App() {
   };
 
   const applyFontDirectly = (fontName: string) => {
+    withPreservedScroll(() => {
     restoreSelection();
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0 || !editorRef.current) return;
@@ -2068,6 +2085,7 @@ export default function App() {
 
     handleContentChange();
     checkSelectionFormat();
+    });
   };
 
   const handleSelectFont = (fontName: string) => {
@@ -2100,6 +2118,7 @@ export default function App() {
   };
 
   const formatText = (e: ReactMouseEvent, command: string) => {
+    withPreservedScroll(() => {
     e.preventDefault();
     const ed = editorRef.current;
     if (!ed) return;
@@ -2247,9 +2266,11 @@ export default function App() {
     }
 
     handleContentChange('command');
+    });
   };
 
   const applyAlignment = (requested: 'left' | 'center' | 'right' | 'full') => {
+    withPreservedScroll(() => {
     const ed = editorRef.current;
     if (!ed) return;
     ed.focus();
@@ -2283,9 +2304,11 @@ export default function App() {
     setAlignment(requested);
     saveCurrentSelection();
     handleContentChange();
+    });
   };
 
   const applyFontSizePx = (targetPx: number) => {
+    withPreservedScroll(() => {
     restoreSelection();
     const ed = editorRef.current;
     const sel = window.getSelection();
@@ -2344,6 +2367,7 @@ export default function App() {
     setFontSize(targetPx);
     saveCurrentSelection();
     handleContentChange();
+    });
   };
 
   const stepFontSize = (delta: number) => {
@@ -4778,6 +4802,7 @@ export default function App() {
             )}
 
             <div
+              ref={scrollContainerRef}
               className="glass scroll"
               style={{
                 flex: 1,
