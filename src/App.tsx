@@ -2387,42 +2387,132 @@ const withPreservedScroll = (fn: () => void) => {
       };
 
       const range = sel.getRangeAt(0);
-      const targets = new Set<HTMLElement>();
 
+      if (range.collapsed) {
+        let block = getBlock(range.startContainer);
+        if (!block) {
+          document.execCommand('formatBlock', false, 'p');
+          block = getBlock(window.getSelection()?.anchorNode || null);
+        }
+        if (!block) return;
+
+        let curNode: Node | null = range.startContainer;
+        let existingIndentSpan: HTMLElement | null = null;
+        while (curNode && curNode !== block) {
+          if (curNode instanceof HTMLElement && curNode.dataset.lineIndent === '1') {
+            existingIndentSpan = curNode;
+            break;
+          }
+          curNode = curNode.parentNode;
+        }
+
+        if (existingIndentSpan) {
+          const current = parseFloat(existingIndentSpan.style.paddingLeft || '0') || 0;
+          const next = dir === 'in' ? current + STEP_PX : Math.max(0, current - STEP_PX);
+
+          const caretAfter = document.createRange();
+          caretAfter.setStart(range.startContainer, range.startOffset);
+          caretAfter.collapse(true);
+
+          if (next === 0) {
+            const parent = existingIndentSpan.parentNode;
+            while (existingIndentSpan.firstChild) {
+              parent?.insertBefore(existingIndentSpan.firstChild, existingIndentSpan);
+            }
+            existingIndentSpan.remove();
+          } else {
+            existingIndentSpan.style.paddingLeft = `${next}px`;
+          }
+
+          sel.removeAllRanges();
+          sel.addRange(caretAfter);
+          saveCurrentSelection();
+          handleContentChange('command');
+          return;
+        }
+
+        if (dir === 'out') return;
+
+        let startBoundContainer: Node = block;
+        let startBoundOffset = 0;
+        const allBrs = Array.from(block.querySelectorAll('br'));
+
+        for (let i = allBrs.length - 1; i >= 0; i--) {
+          const brRange = document.createRange();
+          brRange.selectNode(allBrs[i]);
+          if (brRange.compareBoundaryPoints(Range.END_TO_START, range) <= 0) {
+            startBoundContainer = allBrs[i].parentNode || block;
+            startBoundOffset = Array.from(startBoundContainer.childNodes).indexOf(allBrs[i]) + 1;
+            break;
+          }
+        }
+
+        let endBoundContainer: Node = block;
+        let endBoundOffset = block.childNodes.length;
+        for (let i = 0; i < allBrs.length; i++) {
+          const brRange = document.createRange();
+          brRange.selectNode(allBrs[i]);
+          if (brRange.compareBoundaryPoints(Range.START_TO_END, range) >= 0) {
+            endBoundContainer = allBrs[i].parentNode || block;
+            endBoundOffset = Array.from(endBoundContainer.childNodes).indexOf(allBrs[i]);
+            break;
+          }
+        }
+
+        const lineRange = document.createRange();
+        try {
+          lineRange.setStart(startBoundContainer, startBoundOffset);
+          lineRange.setEnd(endBoundContainer, endBoundOffset);
+        } catch {
+          return;
+        }
+
+        const span = document.createElement('span');
+        span.dataset.lineIndent = '1';
+        span.style.display = 'inline-block';
+        span.style.paddingLeft = `${STEP_PX}px`;
+
+        const extracted = lineRange.extractContents();
+        span.appendChild(extracted);
+        lineRange.insertNode(span);
+
+        const endCaret = document.createRange();
+        endCaret.selectNodeContents(span);
+        endCaret.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(endCaret);
+
+        saveCurrentSelection();
+        handleContentChange('command');
+        return;
+      }
+
+      const targets = new Set<HTMLElement>();
       const startBlock = getBlock(range.startContainer);
       const endBlock = getBlock(range.endContainer);
       if (startBlock) targets.add(startBlock);
       if (endBlock) targets.add(endBlock);
 
-      if (!range.collapsed) {
-        ed.querySelectorAll<HTMLElement>(BLOCK_TAGS.join(',')).forEach((el) => {
-          if (sel.containsNode(el, true)) targets.add(el);
-        });
-      }
+      ed.querySelectorAll<HTMLElement>(BLOCK_TAGS.join(',')).forEach((el) => {
+        if (sel.containsNode(el, true)) targets.add(el);
+      });
 
-      if (targets.size === 0) {
-        document.execCommand('formatBlock', false, 'p');
-        const created = getBlock(window.getSelection()?.anchorNode || null);
-        if (created) targets.add(created);
-      }
-
-      targets.forEach((block) => {
+      targets.forEach((b) => {
         const currentIndent =
-          parseFloat(block.style.paddingLeft || '0') ||
-          parseFloat(block.style.marginLeft || '0') ||
+          parseFloat(b.style.paddingLeft || '0') ||
+          parseFloat(b.style.marginLeft || '0') ||
           0;
-
         const nextIndent =
           dir === 'in'
             ? currentIndent + STEP_PX
             : Math.max(0, currentIndent - STEP_PX);
 
-        block.style.marginLeft = '0px';
+        b.style.marginLeft = '0px';
         if (nextIndent === 0) {
-          block.style.removeProperty('padding-left');
-          block.style.removeProperty('margin-left');
+          b.style.removeProperty('padding-left');
+          b.style.removeProperty('margin-left');
         } else {
-          block.style.paddingLeft = `${nextIndent}px`;
+          b.style.paddingLeft = `${nextIndent}px`;
         }
       });
 
@@ -5001,6 +5091,13 @@ const withPreservedScroll = (fn: () => void) => {
                 contentEditable={!!activeTab}
                 suppressContentEditableWarning
                 onPaste={handlePaste}
+                onKeyDown={(e) => {
+                  if (e.key === 'Tab') {
+                    e.preventDefault();
+                    saveCurrentSelection();
+                    applyIndent(e.shiftKey ? 'out' : 'in');
+                  }
+                }}
                 onContextMenu={handleEditorContextMenu}
                 onMouseMove={handleEditorMouseMove}
                 onMouseDown={handleEditorMouseDown}
