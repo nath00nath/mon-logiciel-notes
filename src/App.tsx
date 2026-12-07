@@ -868,7 +868,7 @@ const GLOBAL_CSS = `
     text-rendering: optimizeSpeed;
     cursor: text !important;
     min-height: 100%;
-    padding-bottom: 50vh;
+    padding-bottom: 85vh;
     outline: none;
     position: relative;
     transition: color 0.3s ease;
@@ -4829,7 +4829,7 @@ export default function App() {
                 style={{
                   flex: '0 0 auto',
                   minHeight: '100%',
-                  paddingBottom: '50vh',
+                  paddingBottom: '85vh',
                   width: '100%',
                   maxWidth: '820px', // Largeur fixe de la feuille (type A4 / Google Docs)
                   outline: 'none',
