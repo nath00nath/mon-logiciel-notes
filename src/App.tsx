@@ -2309,64 +2309,198 @@ const withPreservedScroll = (fn: () => void) => {
 
   const applyFontSizePx = (targetPx: number) => {
     withPreservedScroll(() => {
-    restoreSelection();
-    const ed = editorRef.current;
-    const sel = window.getSelection();
-    if (!ed || !sel || sel.rangeCount === 0) return;
+      restoreSelection();
+      const ed = editorRef.current;
+      const sel = window.getSelection();
+      if (!ed || !sel || sel.rangeCount === 0) return;
 
-    const range = sel.getRangeAt(0);
-    const BLOCK_TAGS = ['P', 'DIV', 'H1', 'H2', 'H3', 'BLOCKQUOTE', 'LI', 'TD', 'TH'];
+      const range = sel.getRangeAt(0);
+      const BLOCK_TAGS = ['P', 'DIV', 'H1', 'H2', 'H3', 'BLOCKQUOTE', 'LI', 'TD', 'TH'];
 
-    const getBlock = (node: Node | null): HTMLElement | null => {
-      let n = node;
-      if (n && n.nodeType === Node.TEXT_NODE) n = n.parentNode;
-      while (n && n !== ed && !BLOCK_TAGS.includes((n as HTMLElement).tagName)) {
-        n = n.parentNode;
+      const getBlock = (node: Node | null): HTMLElement | null => {
+        let n = node;
+        if (n && n.nodeType === Node.TEXT_NODE) n = n.parentNode;
+        while (n && n !== ed && !BLOCK_TAGS.includes((n as HTMLElement).tagName)) {
+          n = n.parentNode;
+        }
+        return n && n !== ed ? (n as HTMLElement) : null;
+      };
+
+      const blocksToStyle = new Set<HTMLElement>();
+      const startBlock = getBlock(range.startContainer);
+      const endBlock = getBlock(range.endContainer);
+
+      if (startBlock) blocksToStyle.add(startBlock);
+      if (endBlock) blocksToStyle.add(endBlock);
+
+      if (blocksToStyle.size === 0) {
+        document.execCommand('formatBlock', false, 'p');
+        const newBlock = getBlock(sel.anchorNode);
+        if (newBlock) blocksToStyle.add(newBlock);
       }
-      return n && n !== ed ? (n as HTMLElement) : null;
-    };
 
-    const blocksToStyle = new Set<HTMLElement>();
-    const startBlock = getBlock(range.startContainer);
-    const endBlock = getBlock(range.endContainer);
-
-    if (startBlock) blocksToStyle.add(startBlock);
-    if (endBlock) blocksToStyle.add(endBlock);
-
-    // Si aucun bloc n'existe (texte directement à la racine de l'éditeur), on l'enveloppe dans un <p>
-    if (blocksToStyle.size === 0) {
-      document.execCommand('formatBlock', false, 'p');
-      const newBlock = getBlock(sel.anchorNode);
-      if (newBlock) blocksToStyle.add(newBlock);
-    }
-
-    // Récupère tous les blocs traversés par la sélection
-    Array.from(ed.querySelectorAll<HTMLElement>(BLOCK_TAGS.join(','))).forEach((b) => {
-      if (sel.containsNode(b, true)) {
-        blocksToStyle.add(b);
-      }
-    });
-
-    blocksToStyle.forEach((block) => {
-      // 1. Applique la taille exacte sur le bloc lui-même (calibre la hauteur du curseur)
-      block.style.fontSize = `${targetPx}px`;
-
-      // 2. Supprime tout font-size ou line-height parasite sur TOUS les éléments enfants (span, b, i, u, font...)
-      block.querySelectorAll<HTMLElement>('*').forEach((child) => {
-        if (!BLOCK_TAGS.includes(child.tagName)) {
-          child.style.removeProperty('font-size');
-          child.style.removeProperty('line-height');
-          if (child.tagName === 'FONT') child.removeAttribute('size');
-          if (child.getAttribute('style')?.trim() === '') {
-            child.removeAttribute('style');
-          }
+      Array.from(ed.querySelectorAll<HTMLElement>(BLOCK_TAGS.join(','))).forEach((b) => {
+        if (sel.containsNode(b, true)) {
+          blocksToStyle.add(b);
         }
       });
-    });
 
-    setFontSize(targetPx);
-    saveCurrentSelection();
-    handleContentChange();
+      blocksToStyle.forEach((block) => {
+        block.style.fontSize = `${targetPx}px`;
+        block.querySelectorAll<HTMLElement>('*').forEach((child) => {
+          if (!BLOCK_TAGS.includes(child.tagName)) {
+            child.style.removeProperty('font-size');
+            child.style.removeProperty('line-height');
+            if (child.tagName === 'FONT') child.removeAttribute('size');
+            if (child.getAttribute('style')?.trim() === '') {
+              child.removeAttribute('style');
+            }
+          }
+        });
+      });
+
+      setFontSize(targetPx);
+      saveCurrentSelection();
+      handleContentChange();
+    });
+  };
+
+  const applyIndent = (dir: 'in' | 'out') => {
+    withPreservedScroll(() => {
+      const ed = editorRef.current;
+      if (!ed) return;
+      restoreSelection();
+
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+
+      const STEP_PX = 28;
+      const BLOCK_TAGS = ['P', 'DIV', 'H1', 'H2', 'H3', 'BLOCKQUOTE', 'LI', 'TD', 'TH'];
+
+      const getBlock = (node: Node | null): HTMLElement | null => {
+        let cur = node;
+        if (cur && cur.nodeType === Node.TEXT_NODE) cur = cur.parentNode;
+        while (cur && cur !== ed && !BLOCK_TAGS.includes((cur as HTMLElement).tagName)) {
+          cur = cur.parentNode;
+        }
+        return cur && cur !== ed ? (cur as HTMLElement) : null;
+      };
+
+      const range = sel.getRangeAt(0);
+      const targets = new Set<HTMLElement>();
+
+      const startBlock = getBlock(range.startContainer);
+      const endBlock = getBlock(range.endContainer);
+      if (startBlock) targets.add(startBlock);
+      if (endBlock) targets.add(endBlock);
+
+      if (!range.collapsed) {
+        ed.querySelectorAll<HTMLElement>(BLOCK_TAGS.join(',')).forEach((el) => {
+          if (sel.containsNode(el, true)) targets.add(el);
+        });
+      }
+
+      if (targets.size === 0) {
+        document.execCommand('formatBlock', false, 'p');
+        const created = getBlock(window.getSelection()?.anchorNode || null);
+        if (created) targets.add(created);
+      }
+
+      targets.forEach((block) => {
+        const currentIndent =
+          parseFloat(block.style.paddingLeft || '0') ||
+          parseFloat(block.style.marginLeft || '0') ||
+          0;
+
+        const nextIndent =
+          dir === 'in'
+            ? currentIndent + STEP_PX
+            : Math.max(0, currentIndent - STEP_PX);
+
+        block.style.marginLeft = '0px';
+        if (nextIndent === 0) {
+          block.style.removeProperty('padding-left');
+          block.style.removeProperty('margin-left');
+        } else {
+          block.style.paddingLeft = `${nextIndent}px`;
+        }
+      });
+
+      saveCurrentSelection();
+      handleContentChange('command');
+    });
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+
+    const html = e.clipboardData.getData('text/html');
+    const plainText = e.clipboardData.getData('text/plain');
+
+    if (!html && !plainText) return;
+    e.preventDefault();
+
+    withPreservedScroll(() => {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+
+      const container = document.createElement('div');
+      if (html) {
+        container.innerHTML = html;
+        container.querySelectorAll<HTMLElement>('*').forEach((el) => {
+          el.removeAttribute('class');
+          el.removeAttribute('id');
+          el.style.removeProperty('margin');
+          el.style.removeProperty('margin-left');
+          el.style.removeProperty('margin-right');
+          el.style.removeProperty('margin-top');
+          el.style.removeProperty('margin-bottom');
+          el.style.removeProperty('padding-left');
+          el.style.removeProperty('text-indent');
+          el.style.removeProperty('background');
+          el.style.removeProperty('background-color');
+          el.style.removeProperty('color');
+          el.style.removeProperty('font-size');
+          el.style.removeProperty('font-family');
+          el.style.removeProperty('line-height');
+          if (el.getAttribute('style')?.trim() === '') {
+            el.removeAttribute('style');
+          }
+        });
+      } else {
+        const lines = plainText.split(/\r?\n/);
+        lines.forEach((line) => {
+          const p = document.createElement('p');
+          if (!line) {
+            p.innerHTML = '<br>';
+          } else {
+            p.textContent = line;
+          }
+          container.appendChild(p);
+        });
+      }
+
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+
+      const frag = document.createDocumentFragment();
+      let lastInserted: Node | null = null;
+      while (container.firstChild) {
+        lastInserted = frag.appendChild(container.firstChild);
+      }
+      range.insertNode(frag);
+
+      if (lastInserted) {
+        const afterRange = document.createRange();
+        afterRange.setStartAfter(lastInserted);
+        afterRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(afterRange);
+      }
+
+      saveCurrentSelection();
+      handleContentChange('command');
     });
   };
 
@@ -4687,8 +4821,26 @@ const withPreservedScroll = (fn: () => void) => {
               </div>
 
               <div style={{ display: 'flex', gap: '3px' }}>
-                <button className="tb-btn" onMouseDown={(e) => { e.preventDefault(); restoreSelection(); editorRef.current?.focus(); document.execCommand('outdent', false); saveCurrentSelection(); handleContentChange(); }} title="Diminuer le retrait">◀|</button>
-                <button className="tb-btn" onMouseDown={(e) => { e.preventDefault(); restoreSelection(); editorRef.current?.focus(); document.execCommand('indent', false); saveCurrentSelection(); handleContentChange(); }} title="Augmenter le retrait">|▶</button>
+                <button
+                  className="tb-btn"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyIndent('out');
+                  }}
+                  title="Diminuer le retrait"
+                >
+                  ◀|
+                </button>
+                <button
+                  className="tb-btn"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyIndent('in');
+                  }}
+                  title="Augmenter le retrait"
+                >
+                  |▶
+                </button>
               </div>
 
               <button
@@ -4848,6 +5000,7 @@ const withPreservedScroll = (fn: () => void) => {
                 className="note-editor"
                 contentEditable={!!activeTab}
                 suppressContentEditableWarning
+                onPaste={handlePaste}
                 onContextMenu={handleEditorContextMenu}
                 onMouseMove={handleEditorMouseMove}
                 onMouseDown={handleEditorMouseDown}
